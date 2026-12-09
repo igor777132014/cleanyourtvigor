@@ -5,6 +5,8 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.animation.ValueAnimator;
+import android.view.animation.LinearInterpolator;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -51,6 +53,8 @@ final class WallpaperPlayer {
     private boolean active;
     private boolean closed;
     private boolean loading;
+    private final boolean animate;
+    private ValueAnimator motion;
     private String displayed = "";
     /** wallpaper_captions: the shown picture's name from wallpapers/captions.txt; null when off or there are none. */
     private final TextView caption;
@@ -66,6 +70,7 @@ final class WallpaperPlayer {
 
     WallpaperPlayer(Context context, FrameLayout root, Config config) {
         this.root = root;
+        animate = config.animations && !config.reducedMotion;
         backgroundColor = config.backgroundColor;
         files = new ArrayList<>(config.wallpapers);
         interval = config.wallpaperRotationMinutes * 60_000L;
@@ -132,15 +137,18 @@ final class WallpaperPlayer {
 
     void start() {
         active = true;
+        startMotion();
         update();
     }
 
     void stop() {
         active = false;
+        stopMotion();
     }
 
     /** Drops the wallpaper texture when Home is hidden and Android asks the process to free memory. */
     void releaseForMemoryPressure() {
+        stopMotion();
         if (current == null) return;
         image.setImageDrawable(null);
         // The renderer may still have a queued frame that references this hardware bitmap. Drop our references and
@@ -162,6 +170,7 @@ final class WallpaperPlayer {
     }
 
     void close() {
+        stopMotion();
         active = false;
         closed = true;
         decoder.shutdownNow();
@@ -283,13 +292,47 @@ final class WallpaperPlayer {
         return key.toString();
     }
 
+
+    /** Slow Ken Burns movement; runs only while Home is visible. */
+    private void startMotion() {
+        if (!animate || !active || closed || current == null || motion != null) return;
+        ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+        motion = animator;
+        animator.setDuration(24000L);
+        animator.setRepeatCount(ValueAnimator.INFINITE);
+        animator.setRepeatMode(ValueAnimator.REVERSE);
+        animator.setInterpolator(new LinearInterpolator());
+        animator.addUpdateListener(value -> {
+            if (motion != value || !active || closed) return;
+            float progress = (Float) value.getAnimatedValue();
+            float scale = 1f + 0.045f * progress;
+            image.setScaleX(scale);
+            image.setScaleY(scale);
+            image.setTranslationX(width * 0.006f * progress);
+            image.setTranslationY(height * 0.004f * progress);
+        });
+        animator.start();
+    }
+
+    private void stopMotion() {
+        ValueAnimator animator = motion;
+        motion = null;
+        if (animator != null) animator.cancel();
+        image.setScaleX(1f);
+        image.setScaleY(1f);
+        image.setTranslationX(0f);
+        image.setTranslationY(0f);
+    }
+
     /** Puts a picture on screen and releases the previous one after a frame has drawn the new one. */
     private void show(Bitmap bitmap) {
+        stopMotion();
         Bitmap old = current;
         current = bitmap;
         // The wallpaper covers the whole root; avoid drawing the fallback colour under it.
         root.setBackground(null);
         image.setImageBitmap(bitmap);
+        startMotion();
         if (old != null && old != bitmap) image.postDelayed(old::recycle, 500);
     }
 
